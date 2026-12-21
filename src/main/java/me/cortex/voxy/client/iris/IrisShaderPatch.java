@@ -2,13 +2,22 @@ package me.cortex.voxy.client.iris;
 
 import com.google.gson.*;
 import com.google.gson.annotations.JsonAdapter;
+//? if MC_26_3
 import io.github.douira.glsl_transformer.ast.transform.ASTParser;
+//? endif
+//? if MC_26_3
 import io.github.douira.glsl_transformer.ast.transform.SingleASTTransformer;
+//? endif
 import it.unimi.dsi.fastutil.ints.Int2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectLinkedOpenHashMap;
-import me.cortex.voxy.client.mixin.iris.DepthTransformerAccessor;
+//? if MC_26_3
+import net.irisshaders.iris.pipeline.transform.PatchShaderType;
+//? endif
+//? if MC_26_3
+import net.irisshaders.iris.pipeline.transform.transformer.DepthTransformer;
+//? endif
 import me.cortex.voxy.common.Logger;
 import net.irisshaders.iris.shaderpack.ShaderPack;
 import net.irisshaders.iris.shaderpack.include.AbsolutePackPath;
@@ -402,6 +411,7 @@ public class IrisShaderPatch {
         }
 
 
+//? if MC_26_3
         //TODO:FIXME, wrap in a conditional config attribute/flag to disable it
         if (true) {
             if (patchData.opaquePatchData != null) {
@@ -412,21 +422,22 @@ public class IrisShaderPatch {
             }
         }
 
+//? endif
         return new IrisShaderPatch(patchData, ipack);
     }
 
 
+//? if MC_26_3
     private static String stupidEvilHackFixForRevZThatReallyShouldntExistOrBeDoneEverNeedsFixing(String scr) {
         if (scr == null) return null;
-        scr = scr.replaceAll("(?<!\\w)?gl_FragDepth(?=\\W|$)", "(1.0-gl_FragDepth)");
         var parser = new ASTParser();
         var transform = new SingleASTTransformer<>((translationUnit, root)->{
-            root.replaceReferenceExpressions(parser, "gl_FragCoord", "(vec4(gl_FragCoord.xy,1.0-gl_FragCoord.z,gl_FragCoord.w))");
-            DepthTransformerAccessor.voxy$invertDepthReads(parser, translationUnit, root, DepthTransformerAccessor.voxy$getDepthSamplers());
+            // Transform depth writes on their right-hand side, keeping gl_FragDepth assignable.
+            DepthTransformer.transform(parser, translationUnit, root, PatchShaderType.FRAGMENT, false, false);
         });
         return transform.transform(scr);
-        //scr = scr.replaceAll("(?<!\\w)?gl_FragCoord(?=\\W|$)", "(vec4(gl_FragCoord.xy,1.0-gl_FragCoord.z,gl_FragCoord.w))");
 
     }
 
+//? endif
 }

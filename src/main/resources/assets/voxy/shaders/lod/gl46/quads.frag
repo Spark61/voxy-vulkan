@@ -9,8 +9,13 @@
 #extension GL_NV_fragment_shader_barycentric: require
 #endif
 
+#ifdef VOXY_VULKAN
+layout(binding = 8) uniform sampler2D blockModelAtlas;
+layout(binding = 10) uniform sampler2D depthTex;
+#else
 layout(binding = 0) uniform sampler2D blockModelAtlas;
 layout(binding = 2) uniform sampler2D depthTex;
+#endif
 
 //#define DEBUG_RENDER
 
@@ -24,6 +29,18 @@ layout(location = 1) in vec2 uv;
 
 #ifdef DEBUG_RENDER
 layout(location = 7) in flat uint quadDebug;
+#endif
+
+//On non-Apple macOS GPUs, older MoltenVK/SPIRV-Cross builds can misclassify
+//covered fragments while guarding stores after OpKill.  The result is a depth
+//write without the matching colour write, which the SSAO pass deliberately
+//visualises as red.  A zero sample mask has the same framebuffer semantics as
+//discard for this single-sample pipeline without entering MoltenVK's broken
+//discard/helper-thread path.  Other backends retain the original OpKill path.
+#ifdef VOXY_VULKAN_SAMPLE_MASK_DISCARD
+#define VOXY_DISCARD_FRAGMENT() { gl_SampleMask[0] = 0; return; }
+#else
+#define VOXY_DISCARD_FRAGMENT() { discard; return; }
 #endif
 
 
@@ -64,6 +81,7 @@ uint getFace() {
     return (interData.x>>4)&7u;
 }
 
+
 uint getModelId() {
     return interData.x>>16;
 }
@@ -75,26 +93,6 @@ vec2 getBaseUV() {
     return modelUV + (vec2(face>>1, face&1u) * (1.0/(vec2(3.0, 2.0)*256.0)));
 }
 
-bool isTintedFromTexture(vec2 uv) {
-    //this isnt great since with mipmaps it could kinda break
-    vec4 colour = texture(blockModelAtlas, uv, -16);
-    uint alpha = uint(colour.a*255);
-    return (alpha&1)==1;
-}
-
-vec4 computeTint(vec2 uv) {//this is very branchy, TODO: fix
-    uint tintingFunction = tintingState();
-    bool tint = tintingFunction == 2;
-    if (tintingFunction == 1) {//Partial/masked tint
-        /*
-        vec4 tintTest = texture(blockModelAtlas, uv, -2);
-        if (abs(tintTest.r-tintTest.g) < 0.02f && abs(tintTest.g-tintTest.b) < 0.02f) {
-            tint = true;
-        }*/
-        tint = isTintedFromTexture(uv);
-    }
-    return mix(vec4(1), uint2vec4RGBA(interData.z).yzwx, bvec4(tint));
-}
 
 #ifdef PATCHED_SHADER
 struct VoxyFragmentParameters {
@@ -113,19 +111,36 @@ void voxy_emitFragment(VoxyFragmentParameters parameters);
 #else
 
 vec4 computeColour(vec2 texturePos, vec4 colour) {
-    return (colour * computeTint(texturePos) * uint2vec4RGBA(interData.y)) + vec4(0,0,0,float(interData.w&0xFFu)/255);
+    //Conditional tinting, TODO: FIXME: this is better but still not great, try encode data into the top bit of alpha so its per pixel
+
+    uint tintingFunction = tintingState();
+    bool doTint = tintingFunction==2;//Always tint if function == 2
+    if (tintingFunction == 1) {//partial tint
+        vec4 tintTest = textureLod(blockModelAtlas, texturePos, 0);
+        if (abs(tintTest.r-tintTest.g) < 0.02f && abs(tintTest.g-tintTest.b) < 0.02f) {
+            doTint = true;
+        }
+    }
+    if (doTint) {
+        colour *= uint2vec4RGBA(interData.z).yzwx;
+    }
+    return (colour * uint2vec4RGBA(interData.y)) + vec4(0,0,0,float(interData.w&0xFFu)/255);
 }
 
 #endif
 
 
 void main() {
+    #ifdef VOXY_VULKAN_SAMPLE_MASK_DISCARD
+    gl_SampleMask[0] = 1;
+    #endif
+
     //vec2 uv = vec2(0);
     //Tile is the tile we are in
     vec2 tile;
     #ifdef USE_NV_BARRY
     #ifdef USE_SINGLE_TRI
-    if (gl_BaryCoordNV.x>=0.5||gl_BaryCoordNV.y>=0.5) discard;
+    if (gl_BaryCoordNV.x>=0.5||gl_BaryCoordNV.y>=0.5) VOXY_DISCARD_FRAGMENT();
     vec2 uv = gl_BaryCoordNV.yx*(vec2((interData.x>>8)&0xFu, (interData.x>>12)&0xFu)+1)*2;
     #else
     vec2 uv = mix(gl_BaryCoordNV.yx, 1-gl_BaryCoordNV.xz, gl_PrimitiveID&1)*(vec2((interData.x>>8)&0xFu, (interData.x>>12)&0xFu)+1);
@@ -150,7 +165,7 @@ void main() {
     // fragments, we do this here after derivative computation
     //Trying it with all shaders
     //#ifdef PATCHED_SHADER
-    #ifndef PATCHED_SHADER_ALLOW_DERIVATIVES
+    #if !defined(PATCHED_SHADER_ALLOW_DERIVATIVES) && !defined(VOXY_VULKAN_SAMPLE_MASK_DISCARD)
     if (gl_HelperInvocation) {
         return;
     }
@@ -158,14 +173,12 @@ void main() {
     //#endif
 
     if (any(notEqual(clamp(tile, vec2(0), vec2((interData.x>>8)&0xFu, (interData.x>>12)&0xFu)), tile))) {
-        discard;
-        return;
+        VOXY_DISCARD_FRAGMENT();
     }
 
     //Check the minimum bounding texture and ensure we are greater than it
     if (DEPTH_SCALAR_COMPARE(gl_FragCoord.z, texelFetch(depthTex, ivec2(gl_FragCoord.xy), 0).r)) {
-        discard;
-        return;
+        VOXY_DISCARD_FRAGMENT();
     }
 
 
@@ -180,12 +193,11 @@ void main() {
         //This is stupidly stupidly bad for divergence
         //TODO: FIXME, basicly what this do is sample the exact pixel (no lod) for discarding, this stops mipmapping fucking it over
         #ifndef DEBUG_RENDER
-        discard;
-        return;
+        VOXY_DISCARD_FRAGMENT();
         #endif
     }
 
-    #ifndef PATCHED_SHADER_ALLOW_DERIVATIVES
+    #if !defined(PATCHED_SHADER_ALLOW_DERIVATIVES) && !defined(VOXY_VULKAN_SAMPLE_MASK_DISCARD)
     if (gl_HelperInvocation) {
         return;
     }
@@ -207,7 +219,19 @@ void main() {
     #else
     uint modelId = getModelId();
     BlockModel model = modelData[modelId];
-    vec4 tint = computeTint(texPos);
+    uint tintingFunction = tintingState();
+    bool doTint = tintingFunction==2;//Always tint if function == 2
+    if (tintingFunction==1) {//Partial tint
+        vec4 tintTest = texture(blockModelAtlas, texPos, -2);
+        if (abs(tintTest.r-tintTest.g) < 0.02f && abs(tintTest.g-tintTest.b) < 0.02f) {
+            doTint = true;
+        }
+    }
+    vec4 tint = vec4(1);
+    if (doTint) {
+        tint = uint2vec4RGBA(interData.z).yzwx;
+    }
+
     uint face = getFace();
     face ^= uint((face&1u)!=uint(gl_FrontFacing!=((face>>1)!=0u)));
     voxy_emitFragment(VoxyFragmentParameters(colour, tile, texPos, face, modelId, getLightmapUv(interData.y), tint, model.customId));
@@ -243,4 +267,3 @@ colour = textureGrad(blockModelAtlas, texPos, dx, dy);
 
 //Undefine the depth stuff
 #import <voxy:util/depthutils.glsl>
-

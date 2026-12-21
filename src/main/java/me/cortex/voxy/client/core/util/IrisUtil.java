@@ -9,8 +9,10 @@ import net.irisshaders.iris.Iris;
 import net.irisshaders.iris.api.v0.IrisApi;
 import net.irisshaders.iris.gl.IrisRenderSystem;
 import net.irisshaders.iris.shadows.ShadowRenderer;
+import net.irisshaders.iris.vertices.ImmediateState;
 
 import java.io.IOException;
+import java.util.function.Supplier;
 
 public class IrisUtil {
 
@@ -31,8 +33,36 @@ public class IrisUtil {
         return ShadowRenderer.ACTIVE;
     }
 
+    public static boolean irisShaderpackActiveSafe() {
+        if (!IRIS_INSTALLED) return false;
+        try {
+            return net.irisshaders.iris.api.v0.IrisApi.getInstance().isShaderPackInUse();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     public static boolean irisShadowActive() {
         return IRIS_INSTALLED && irisShadowActive0();
+    }
+
+    public static <T> T runWithoutVertexFormatExtension(Supplier<T> action) {
+        if (!IRIS_INSTALLED) return action.get();
+        return runWithoutVertexFormatExtension0(action);
+    }
+
+    private static <T> T runWithoutVertexFormatExtension0(Supplier<T> action) {
+        Boolean previous = ImmediateState.skipExtension.get();
+        ImmediateState.skipExtension.set(true);
+        try {
+            return action.get();
+        } finally {
+            if (previous == null) {
+                ImmediateState.skipExtension.remove();
+            } else {
+                ImmediateState.skipExtension.set(previous);
+            }
+        }
     }
 
     public static void clearIrisSamplers() {
@@ -43,8 +73,12 @@ public class IrisUtil {
     }
 
     private static void reload0() {
+        // Iris can be installed without initializing its config on Minecraft's Vulkan path.
+        // Its public config wrapper still exists in that state but dereferences a null config.
+        var config = Iris.getIrisConfig();
+        if (config == null) return;
         try {
-            if (IrisApi.getInstance().isShaderPackInUse()||IrisApi.getInstance().getConfig().areShadersEnabled()) {//Only reload if there is a shaderpack
+            if (IrisApi.getInstance().isShaderPackInUse() || config.areShadersEnabled()) {
                 Iris.reload();
             }
         } catch (IOException e) {

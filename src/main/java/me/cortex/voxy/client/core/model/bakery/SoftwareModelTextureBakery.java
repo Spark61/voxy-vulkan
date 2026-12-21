@@ -1,8 +1,12 @@
 package me.cortex.voxy.client.core.model.bakery;
 
+//? if MC_26_2
+import com.mojang.blaze3d.GpuFormat;
+//? endif
 import com.mojang.blaze3d.vertex.PoseStack;
+//? if MC_26_3
 import com.mojang.renderpearl.api.GpuFormat;
-import com.mojang.renderpearl.backend.opengl.GlTexture;
+//? endif
 import me.cortex.voxy.client.core.model.ModelFactory;
 import me.cortex.voxy.common.util.UnsafeUtil;
 import net.minecraft.client.Minecraft;
@@ -34,15 +38,6 @@ import org.lwjgl.system.MemoryUtil;
 import java.util.ArrayList;
 import java.util.List;
 
-import static org.lwjgl.opengl.ARBDirectStateAccess.glGetTextureImage;
-import static org.lwjgl.opengl.GL11.*;
-import static org.lwjgl.opengl.GL11C.GL_RGBA;
-import static org.lwjgl.opengl.GL12.GL_PACK_IMAGE_HEIGHT;
-import static org.lwjgl.opengl.GL15C.glBindBuffer;
-import static org.lwjgl.opengl.GL21.GL_PIXEL_PACK_BUFFER;
-import static org.lwjgl.opengl.GL30C.GL_FRAMEBUFFER;
-import static org.lwjgl.opengl.GL30C.glBindFramebuffer;
-
 public class SoftwareModelTextureBakery {
     //Note: the first bit of metadata is if alpha discard is enabled
     private static final Matrix4f[] VIEWS = new Matrix4f[6];
@@ -67,19 +62,11 @@ public class SoftwareModelTextureBakery {
         int width = tex.getWidth(targetMipLevel);
         int height = tex.getHeight(targetMipLevel);
 
-        //Just do it ourselves as doing it with b3d has some issues, (doing it ourselves is also just much much much shorter)
-        var texture = new int[width * height];
-
-        glFlush();
-        glFinish();
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-        glPixelStorei(GL_PACK_ROW_LENGTH, width);
-        glPixelStorei(GL_PACK_IMAGE_HEIGHT, 0);
-        glPixelStorei(GL_PACK_SKIP_ROWS, 0);
-        glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
-        glPixelStorei(GL_PACK_ALIGNMENT, 4);
-        glGetTextureImage(((GlTexture) tex).glId(), 0, GL_RGBA, GL_UNSIGNED_BYTE, texture);
+        //Read MC's atlas back to the CPU through the active backend (GL
+        // glGetTextureImage or VK vkCmdCopyImageToBuffer). This class is shared
+        // and must stay GL-free so it can load when MC is on Vulkan — the
+        // readback lives behind the IAtlasTextureReader seam.
+        var texture = IAtlasTextureReader.INSTANCE().read(tex, width, height);
         this.rasterizer.setSamplerTexture(texture, width, height);
     }
 
@@ -293,9 +280,15 @@ public class SoftwareModelTextureBakery {
     private static void addView(int i, float pitch, float yaw, float rotation, int flip) {
         var stack = new PoseStack();
         stack.translate(0.5f,0.5f,0.5f);
-        stack.rotate((makeQuatFromAxisExact(new Vector3f(0,0,1), rotation)));
+//? if MC_26_3
+        stack.rotate(makeQuatFromAxisExact(new Vector3f(0,0,1), rotation));
         stack.rotate(makeQuatFromAxisExact(new Vector3f(1,0,0), pitch));
         stack.rotate(makeQuatFromAxisExact(new Vector3f(0,1,0), yaw));
+//? else
+        stack.mulPose(makeQuatFromAxisExact(new Vector3f(0,0,1), rotation));
+        stack.mulPose(makeQuatFromAxisExact(new Vector3f(1,0,0), pitch));
+        stack.mulPose(makeQuatFromAxisExact(new Vector3f(0,1,0), yaw));
+//? endif
         stack.mulPose(new Matrix4f().scale(1-2*(flip&1), 1-(flip&2), 1-((flip>>1)&2)));
         stack.translate(-0.5f,-0.5f,-0.5f);
         var mat = new Matrix4f(stack.last().pose());

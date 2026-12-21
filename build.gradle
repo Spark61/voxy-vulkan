@@ -8,11 +8,13 @@ def INCLUDE_OTHER_ARCHS = "true".equalsIgnoreCase(project.findProperty("includeO
 
 def isInGHA = System.getenv("GITHUB_ACTIONS") == "true"
 
+apply from: 'gradle/minecraft-versions.gradle'
+
 version = project.mod_version
 group = project.maven_group
 
 base {
-    archivesName = project.archives_base_name
+    archivesName = "${project.archives_base_name}-mc${project.minecraft_version}"
 }
 
 repositories {
@@ -86,8 +88,7 @@ def gitCommitHash = { ->
 def buildtime = {System.currentTimeSeconds()}
 
 def findSodiumVersion() {
-
-    var sodium_entry = (Map.Entry<String,String>)providers.gradlePropertiesPrefixedBy("").get().find {it.key.contains("sodium_version")}
+    var sodium_entry = (Map.Entry<String,String>)project.properties.find {it.key.contains("sodium_version")}
     var props = sodium_entry.key.split("\\.");
     var key = props.last();
     props = props[0..props.size()-1];
@@ -105,7 +106,7 @@ processResources {
     String sodium_versions;
     {
         StringBuilder sodium_versions_builder = new StringBuilder("[");
-        var vers = [*providers.gradleProperty("sodium_extra_allows").getOrElse("").split(" ")];
+        var vers = [*project.properties.getOrDefault("sodium_extra_allows", "").split(" ")];
         for (String ver : vers) {
             if (!ver.isBlank()) {
                 sodium_versions_builder.append("\"=").append(ver).append("\", ");
@@ -114,14 +115,9 @@ processResources {
 
         var (props, _, _2, sodium_version) = findSodiumVersion();
         var expectExact = props.contains("exact");
-        var expectLessThanEqual = props.contains("leq");
-        if (expectExact && expectLessThanEqual) {
-            throw new IllegalStateException("Cannot be exact and less then or equal too")
-        }
+
         if (expectExact) {
             sodium_versions_builder.append("\"=").append(sodium_version).append("\"");
-        } else if (expectLessThanEqual) {
-            sodium_versions_builder.append("\">=").append(sodium_version.split("-")[0]).append("- <=").append(sodium_version).append("\"")
         } else {
             sodium_version = sodium_version.split("-")[0]
             sodium_versions_builder.append("\">=").append(sodium_version).append("- <=").append(sodium_version).append("\"")
@@ -131,7 +127,7 @@ processResources {
     }
     String allowed_mc_version;
     {
-        allowed_mc_version =  providers.gradleProperty("minecraft_version").get().split("-")[0];
+        allowed_mc_version = project.properties.minecraft_version.split("-")[0];
         allowed_mc_version = "[\">=" + allowed_mc_version + "- <=" + allowed_mc_version + "\", \"~" + allowed_mc_version + "\"]";
     }
 
@@ -179,10 +175,6 @@ jar {
 
 jar {
     dependsOn(dummySodiumProviderGenerator)
-}
-
-loom {
-    accessWidenerPath = file("src/main/resources/voxy.accesswidener")
 }
 
 def runtimeOnlyMsk = {arg->}
@@ -289,7 +281,9 @@ dependencies {
     //compileOnly("maven.modrinth:vivecraft:26.1.1-1.3.7-b2-fabric")
 
     //compileOnly("maven.modrinth:flashback:VaqZB1DF")
-    compileOnly("io.github.douira:glsl-transformer:3.0.0-pre3")
+    if (project.minecraft_version == "26.3") {
+        compileOnly("io.github.douira:glsl-transformer:3.0.0-pre3")
+    }
 }
 
 
@@ -332,19 +326,23 @@ tasks.register('makeExcludedRocksDB', Zip) {
     def files = configurations.includeInternal.incoming.getArtifacts().getArtifactFiles().filter {
         it.name.startsWith('rocksdb')
     }
-    
+
     from {->zipTree(files.first())}
     archiveFileName.set(providers.provider{files.first().name})
 
     exclude {
         def file = it.name
         if (file.endsWith(".jnilib")) {
-            return !file.contains("osx-arm64")
+            //RocksDB selects its native library from os.arch at runtime. Keep both
+            //macOS variants: Apple Silicon needs osx-arm64 and Intel Macs (and
+            //x86_64 macOS installations) need osx-x86_64. Removing either makes
+            //world creation fail before the renderer is initialized.
+            return !(file.contains("osx-arm64") || file.contains("osx-x86_64"))
         }
         if (!file.endsWith(".so")) {
             return false
         }
-        return ["linux32", "musl", "s390x", "riscv64", "ppc64le", "aarch64"].any(file::contains)
+        return ["osx", "linux32", "musl", "s390x", "riscv64", "ppc64le", "aarch64"].any(file::contains)
     }
 }
 
@@ -373,7 +371,17 @@ jar {
     }
 }
 
-project.ext.lwjglVersion = "3.4.1"
+// --- Voxy Vulkan backend deps (optional at runtime; probed via capability detection) ---
+dependencies {
+    include(implementation("org.lwjgl:lwjgl-vulkan:${project.ext.lwjglVersion}"))
+    include(implementation("org.lwjgl:lwjgl-shaderc:${project.ext.lwjglVersion}"))
+    for (n in ["natives-windows", "natives-linux", "natives-macos", "natives-macos-arm64"]) {
+        include(runtimeOnly("org.lwjgl:lwjgl-shaderc:${project.ext.lwjglVersion}:${n}"))
+    }
+    // MoltenVK translation layer path on macOS is provided by lwjgl-vulkan natives there:
+    include(runtimeOnly("org.lwjgl:lwjgl-vulkan:${project.ext.lwjglVersion}:natives-macos"))
+    include(runtimeOnly("org.lwjgl:lwjgl-vulkan:${project.ext.lwjglVersion}:natives-macos-arm64"))
+}
 project.ext.lwjglNatives = "natives-windows"
 
 repositories {
@@ -383,7 +391,7 @@ repositories {
 
 dependencies {
     implementation platform("org.lwjgl:lwjgl-bom:$lwjglVersion")
-    if (project.findProperty("lwjgl_use_unsafe")?.toBoolean()) {
+    if ("true".equalsIgnoreCase(project.findProperty("lwjgl_use_unsafe"))) {
         implementation "org.lwjgl:lwjgl:unsafe"
         include(implementation "org.lwjgl:lwjgl-lmdb:unsafe")
         include(implementation "org.lwjgl:lwjgl-zstd:unsafe")
@@ -394,19 +402,20 @@ dependencies {
     }
     runtimeOnly "org.lwjgl:lwjgl:$lwjglVersion:natives-windows"
     runtimeOnly "org.lwjgl:lwjgl:$lwjglVersion:natives-linux"
-    runtimeOnly "org.lwjgl:lwjgl:$lwjglVersion:natives-macos-arm64"
-    include(runtimeOnly "org.lwjgl:lwjgl-lmdb:$lwjglVersion:natives-macos-arm64")
-    include(runtimeOnly "org.lwjgl:lwjgl-zstd:$lwjglVersion:natives-macos-arm64")
     include(runtimeOnly "org.lwjgl:lwjgl-lmdb:$lwjglVersion:natives-windows")
     include(runtimeOnly "org.lwjgl:lwjgl-zstd:$lwjglVersion:natives-windows")
     include(runtimeOnly "org.lwjgl:lwjgl-lmdb:$lwjglVersion:natives-linux")
     include(runtimeOnly "org.lwjgl:lwjgl-zstd:$lwjglVersion:natives-linux")
+    //macOS natives: required for the MoltenVK/Vulkan path so Voxy's section
+    // storage (zstd compression + lmdb index) can load on Apple Silicon.
+    include(runtimeOnly "org.lwjgl:lwjgl-lmdb:$lwjglVersion:natives-macos")
+    include(runtimeOnly "org.lwjgl:lwjgl-zstd:$lwjglVersion:natives-macos")
+    include(runtimeOnly "org.lwjgl:lwjgl-lmdb:$lwjglVersion:natives-macos-arm64")
+    include(runtimeOnly "org.lwjgl:lwjgl-zstd:$lwjglVersion:natives-macos-arm64")
     if (INCLUDE_OTHER_ARCHS) {
         runtimeOnly "org.lwjgl:lwjgl:$lwjglVersion:natives-linux-arm64"
         include(runtimeOnly "org.lwjgl:lwjgl-lmdb:$lwjglVersion:natives-linux-arm64")
         include(runtimeOnly "org.lwjgl:lwjgl-zstd:$lwjglVersion:natives-linux-arm64")
-        include(runtimeOnly "org.lwjgl:lwjgl-lmdb:$lwjglVersion:natives-macos-arm64")
-        include(runtimeOnly "org.lwjgl:lwjgl-zstd:$lwjglVersion:natives-macos-arm64")
     }
 
     include(implementation 'redis.clients:jedis:5.1.0')
@@ -426,10 +435,112 @@ dependencies {
     //implementation 'redis.clients:jedis:5.1.0'
 }
 
+// The alternative renderer must remain a public-Blaze3D-only implementation.
+// Keep this as part of `check` so a future convenience import cannot silently
+// make the fallback require Vulkan, OpenGL 4.6, or Minecraft's private backend
+// implementations.
+tasks.register('verifyBlaze3dBackendIsolation') {
+    group = 'verification'
+    description = 'Rejects direct native graphics API use in the Blaze3D renderer.'
+
+    def blaze3dSources = fileTree('src/main/java/me/cortex/voxy/client/core/backend/blaze3d') {
+        include '**/*.java'
+    }
+    inputs.files(blaze3dSources)
+
+    doLast {
+        def forbidden = [
+                'org.lwjgl.opengl',
+                'org.lwjgl.vulkan',
+                'com.mojang.blaze3d.opengl',
+                'com.mojang.blaze3d.vulkan',
+                'com.mojang.renderpearl.backend.opengl',
+                'com.mojang.renderpearl.backend.vulkan',
+                'me.cortex.voxy.client.core.gl',
+                'me.cortex.voxy.client.core.vk'
+        ]
+        def violations = []
+        blaze3dSources.each { source ->
+            def text = source.getText('UTF-8')
+            forbidden.each { symbol ->
+                if (text.contains(symbol)) {
+                    violations.add("${source}: forbidden native dependency '${symbol}'")
+                }
+            }
+            text.eachLine { line, number ->
+                if (line =~ /\b(?:vk[A-Z]\w*|gl[A-Z]\w*|VK_[A-Z0-9_]+|GL_[A-Z0-9_]+)\b/) {
+                    violations.add("${source}:${number}: direct native graphics symbol: ${line.trim()}")
+                }
+            }
+        }
+        if (!violations.isEmpty()) {
+            throw new GradleException('Blaze3D backend isolation failed:\n' + violations.join('\n'))
+        }
+    }
+}
+
+// Streaming policies need no Minecraft; pipeline validation uses its Java API without native GPU libraries.
+sourceSets {
+    blaze3dPipelineTest {
+        java.srcDir 'src/pipelineTest/java'
+        compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+        runtimeClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+    }
+    blaze3dStreamingTest {
+        java {
+            srcDirs = ['src/main/java', 'src/streamingTest/java']
+            include '**/FogRangePolicy.java', '**/FogRangePolicyTest.java',
+                    '**/Blaze3dLodStreaming.java', '**/Blaze3dLodStreamingTest.java',
+                    '**/Blaze3dQuadEncoder.java', '**/Blaze3dQuadEncoderTest.java',
+                    '**/Blaze3dModelEncoder.java', '**/Blaze3dModelEncoderTest.java',
+                    '**/Blaze3dDiscardPolicy.java', '**/Blaze3dDiscardPolicyTest.java',
+                    '**/Blaze3dBenchmark.java', '**/Blaze3dBenchmarkTest.java',
+                    '**/Blaze3dFingerprintCache.java', '**/Blaze3dFingerprintCacheTest.java',
+                    '**/Blaze3dSodiumCoverage.java', '**/Blaze3dSodiumVisibility.java',
+                    '**/Blaze3dOcclusionHash.java', '**/Blaze3dVisibilityTest.java',
+                    '**/RenderTaskPriority.java', '**/RenderTaskPriorityTest.java',
+                    '**/RenderRevision.java', '**/RenderRevisionTest.java'
+        }
+    }
+}
+
+configureMinecraftPipelineTests()
+
+apply from: 'gradle/vulkan-memory-test.gradle'
+apply from: 'gradle/vulkan-image-test.gradle'
+
+tasks.register('verifyBlaze3dLodStreaming', JavaExec) {
+    group = 'verification'
+    description = 'Checks Blaze3D streaming budgets and coverage transitions without a GPU.'
+    dependsOn tasks.named('blaze3dStreamingTestClasses')
+    classpath = sourceSets.blaze3dStreamingTest.output
+    mainClass = 'me.cortex.voxy.client.core.backend.blaze3d.Blaze3dLodStreamingTest'
+    javaLauncher = javaToolchains.launcherFor {
+        languageVersion = JavaLanguageVersion.of(targetJavaVersion)
+    }
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('verifyBlaze3dBackendIsolation')
+    dependsOn tasks.named('verifyBlaze3dLodStreaming')
+    dependsOn tasks.named('verifyFogRanges')
+    dependsOn tasks.named('verifyBlaze3dPipelineTargets')
+}
+
+tasks.register('verifyBlaze3dPipelineTargets', JavaExec) {
+    group = 'verification'
+    description = 'Runs Minecraft attachment validation against the actual auxiliary pipelines without a GPU.'
+    dependsOn tasks.named('blaze3dPipelineTestClasses')
+    classpath = sourceSets.blaze3dPipelineTest.runtimeClasspath
+    mainClass = 'me.cortex.voxy.client.core.backend.blaze3d.Blaze3dPipelineTargetsTest'
+    javaLauncher = javaToolchains.launcherFor {
+        languageVersion = JavaLanguageVersion.of(targetJavaVersion)
+    }
+}
 
 jmh {
     zip64 = true
-    includes=["SaveLoadJMH"]
+    includes = ["SaveLoadJMH"]
     //profilers = ["xperfasm"]
 }
 
@@ -447,3 +558,14 @@ if (!isInGHA) {
         }
     }
 }*/
+
+// Shared fog ownership must preserve the horizon and fall back when rendering fails.
+tasks.register('verifyFogRanges', JavaExec) {
+    group = 'verification'
+    dependsOn tasks.named('blaze3dStreamingTestClasses')
+    classpath = sourceSets.blaze3dStreamingTest.output
+    mainClass = 'me.cortex.voxy.client.core.FogRangePolicyTest'
+    javaLauncher = javaToolchains.launcherFor {
+        languageVersion = JavaLanguageVersion.of(targetJavaVersion)
+    }
+}

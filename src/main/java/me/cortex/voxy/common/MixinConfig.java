@@ -1,3 +1,4 @@
+//? if MC_26_3
 package me.cortex.voxy.common;
 
 import net.fabricmc.loader.api.FabricLoader;
@@ -10,7 +11,7 @@ public class MixinConfig implements IMixinConfigPlugin {
     private final Set<String> fallThrough;
 
     public MixinConfig() {
-        this.fallThrough = Set.of();
+        this.fallThrough = Set.of("vk");
     }
 
     @Override
@@ -33,3 +34,4 @@ public class MixinConfig implements IMixinConfigPlugin {
         return true;
     }
 }
+//? endif

@@ -1,7 +1,13 @@
 package me.cortex.voxy.client.mixin.minecraft;
 
+//? if MC_26_2
+
+import com.mojang.blaze3d.systems.GpuDevice;
+//? endif
 import com.mojang.blaze3d.systems.RenderSystem;
+//? if MC_26_3
 import com.mojang.renderpearl.api.device.GpuDevice;
+//? endif
 import me.cortex.voxy.client.VoxyClient;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -14,6 +20,6 @@ public class MixinRenderSystem {
     //We need to inject before iris to initalize our systems
     @Inject(method = "initRenderer", order = 900, remap = false, at = @At("RETURN"))
     private static void voxy$injectInit(GpuDevice device, CallbackInfo ci) {
-        VoxyClient.initVoxyClient();
+        VoxyClient.initVoxyClient(device);
     }
 }

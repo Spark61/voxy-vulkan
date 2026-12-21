@@ -1,13 +1,16 @@
 {
   "required": true,
   "package": "me.cortex.voxy.client.mixin",
+//? if MC_26_3
   "plugin": "me.cortex.voxy.common.MixinConfig",
+//? endif
   "compatibilityLevel": "JAVA_17",
   "client": [
     "flashback.MixinFlashbackMeta",
     "flashback.MixinFlashbackRecorder",
+    //? if MC_26_2
     "iris.CustomUniformsAccessor",
-    "iris.DepthTransformerAccessor",
+    //? endif
     "iris.IrisRenderingPipelineAccessor",
     "iris.MixinIris",
     "iris.MixinIrisRenderingPipeline",
@@ -24,6 +27,9 @@
     "minecraft.MixinLevelExtractor",
     "minecraft.MixinLevelRenderer",
     "minecraft.MixinRenderSystem",
+//? if MC_26_3
+    "minecraft.MixinTerrainRenderPasses",
+//? endif
     "minecraft.session.MixinClientPacketListener",
     "minecraft.session.MixinMinecraft",
     "minecraft.util.MixinBlockableEventLoop",
@@ -39,7 +45,15 @@
     "sodium.MixinRenderRegionManager",
     "sodium.MixinRenderSectionManager",
     "sodium.MixinSodiumWorldRenderer",
-    "sodium.MixinVisibleChunkCollector"
+//? if MC_26_3
+    "sodium.MixinTerrainRenderContext",
+//? endif
+    "sodium.MixinVisibleChunkCollector",
+    "vk.AccessorVulkanCommandEncoder",
+//? if MC_26_2
+    "vk.MixinSodiumOpaqueVkFrame",
+//? endif
+    "vk.MixinVulkanDevice"
   ],
   "injectors": {
     "defaultRequire": 1
