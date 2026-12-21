@@ -1,6 +1,11 @@
 package me.cortex.voxy.client.core.vk.render;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
+//? if MC_26_3
+import com.mojang.renderpearl.api.textures.GpuTextureView;
+//? else
+import com.mojang.blaze3d.textures.GpuTextureView;
+//? endif
 import me.cortex.voxy.client.config.VoxyConfig;
 import me.cortex.voxy.client.core.RenderProperties;
 import me.cortex.voxy.client.core.VoxyRenderSystem;
@@ -201,6 +206,13 @@ public class VkRenderCore {
     // the LODs bounce relative to vanilla terrain while walking.
     public void renderFrame(RenderTarget target, MinecraftVkHostAdapter adapter, ChunkRenderMatrices matrices,
                             double camX, double camY, double camZ) {
+        this.renderFrame(target.getColorTextureView(), target.getDepthTextureView(), target.width, target.height,
+                adapter, matrices, camX, camY, camZ, false);
+    }
+
+    public void renderFrame(GpuTextureView color, GpuTextureView depth, int width, int height,
+                            MinecraftVkHostAdapter adapter, ChunkRenderMatrices matrices,
+                            double camX, double camY, double camZ, boolean shaderpackFog) {
         var frameCmd = adapter.frameCommandBuffer();
         if (frameCmd == null) {
             Logger.warn("Voxy VK: no frame command buffer at hook point, skipping frame");
@@ -228,15 +240,14 @@ public class VkRenderCore {
                     .setProjection(voxyProjection, VoxyRenderSystem.getNearPlane(), 16 * 3000)
                     .setModelView(matrices.modelView())//setModelView copies into the viewport's own matrix
                     .setCamera(camX, camY, camZ)
-                    .setScreenSize(target.width, target.height)
+                    .setScreenSize(width, height)
                     .setFogParameters(fog)
                     .update();
             viewport.frameId++;
             if (viewport.width <= 0 || viewport.height <= 0) return;
             viewport.ensureTargets();
 
-            var rt = new VkCompositor.VkViewportRT(viewport,
-                    target.getColorTextureView(), target.getDepthTextureView(), target.width, target.height);
+            var rt = new VkCompositor.VkViewportRT(viewport, color, depth, width, height);
 
             //1. copy MC depth in + stencil mask (also clears the offscreen targets)
             this.compositor.setupDepthStencil(rt);
@@ -270,7 +281,7 @@ public class VkRenderCore {
 
             //6. composite into MC's frame
             this.compositor.offscreenToSampled(viewport);
-            this.compositor.composite(rt);
+            this.compositor.composite(rt, !shaderpackFog);
 
             //7. dynamic CPU work (uploads recycled, model baking, render distance tracking)
             this.uploadStream.tick();

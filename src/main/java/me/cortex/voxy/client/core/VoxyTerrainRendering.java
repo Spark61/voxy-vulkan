@@ -1,6 +1,7 @@
 //? if MC_26_3
 package me.cortex.voxy.client.core;
 
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import me.cortex.voxy.client.core.backend.VoxyGraphicsBackend;
 import me.cortex.voxy.client.core.backend.blaze3d.VoxyBlaze3DProbeRenderer;
 import me.cortex.voxy.client.core.util.IrisUtil;
@@ -25,24 +26,36 @@ public final class VoxyTerrainRendering {
 
     public static boolean needsSeparateTerrainPass() {
         return matrices != null && !IrisUtil.irisShadowActive()
-                && (VoxyGraphicsBackend.usesBlaze3dRenderer() || VoxyGraphicsBackend.usesNativeVulkanRenderer());
+                && (VoxyGraphicsBackend.usesBlaze3dRenderer()
+                || (VoxyGraphicsBackend.usesNativeVulkanRenderer() && !IrisUtil.irisShaderpackActiveSafe()));
     }
 
     public static void renderOpaque() {
-        if (matrices == null || opaqueRendered || IrisUtil.irisShadowActive()) return;
-        opaqueRendered = true;
+        if (!needsSeparateTerrainPass() || opaqueRendered) return;
         var gameRenderer = Minecraft.getInstance().gameRenderer;
         var target = gameRenderer.mainRenderTarget();
         if (VoxyGraphicsBackend.usesBlaze3dRenderer()) {
+            opaqueRendered = true;
             VoxyBlaze3DProbeRenderer.renderOpaque(matrices, target.getColorTextureView(),
                     target.getDepthTextureView(), camera, ((GameRendererStorage) gameRenderer).sodium$getFogParameters());
-        } else if (VoxyGraphicsBackend.usesNativeVulkanRenderer()
-                && MinecraftVkHost.get() instanceof MinecraftVkHostAdapter adapter) {
-            var renderer = IVoxyRenderSystemHolder.getNullable();
-            if (renderer != null && renderer.vkCore != null) {
-                renderer.vkCore.renderFrame(target, adapter, matrices, camera.x, camera.y, camera.z);
-            }
+        } else {
+            renderVulkan(target.getColorTextureView(), target.getDepthTextureView(), target.width, target.height, false);
         }
+    }
+
+    public static boolean renderIrisOpaque(GpuTextureView color, GpuTextureView depth, int width, int height) {
+        return VoxyGraphicsBackend.usesNativeVulkanRenderer() && renderVulkan(color, depth, width, height, true);
+    }
+
+    private static boolean renderVulkan(GpuTextureView color, GpuTextureView depth, int width, int height, boolean iris) {
+        if (matrices == null || opaqueRendered || IrisUtil.irisShadowActive()
+                || !(MinecraftVkHost.get() instanceof MinecraftVkHostAdapter adapter)) return false;
+        var renderer = IVoxyRenderSystemHolder.getNullable();
+        if (renderer == null || renderer.vkCore == null) return false;
+
+        opaqueRendered = true;
+        renderer.vkCore.renderFrame(color, depth, width, height, adapter, matrices, camera.x, camera.y, camera.z, iris);
+        return true;
     }
 
     public static void renderTranslucent() {

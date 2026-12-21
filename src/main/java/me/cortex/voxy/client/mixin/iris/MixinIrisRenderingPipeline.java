@@ -6,6 +6,14 @@ import me.cortex.voxy.client.iris.IGetIrisVoxyPipelineData;
 import me.cortex.voxy.client.iris.IGetVoxyPatchData;
 import me.cortex.voxy.client.iris.IrisShaderPatch;
 import me.cortex.voxy.client.iris.IrisVoxyRenderPipelineData;
+//? if MC_26_3
+import me.cortex.voxy.client.core.VoxyTerrainRendering;
+import me.cortex.voxy.client.core.backend.VoxyGraphicsBackend;
+import me.cortex.voxy.common.Logger;
+import net.irisshaders.iris.gl.texture.PixelFormat;
+import net.irisshaders.iris.gl.texture.ShaderDataType;
+import net.minecraft.client.Minecraft;
+//? endif
 import net.irisshaders.iris.gl.buffer.ShaderStorageBufferHolder;
 import net.irisshaders.iris.pipeline.IrisRenderingPipeline;
 import net.irisshaders.iris.shaderpack.programs.ProgramSet;
@@ -25,6 +33,35 @@ public class MixinIrisRenderingPipeline implements IGetVoxyPatchData, IGetIrisVo
     @Unique IrisShaderPatch patchData;
     @Unique
     IrisVoxyRenderPipelineData pipeline;
+
+    //? if MC_26_3
+    @Unique
+    private boolean voxy$loggedVulkanColorTarget;
+
+    @Inject(method = "beginTranslucents", at = @At("HEAD"))
+    private void voxy$renderNativeVulkanBeforeDeferred(CallbackInfo ci) {
+        if (!VoxyGraphicsBackend.usesNativeVulkanRenderer()) return;
+
+        var iris = (IrisRenderingPipeline) (Object) this;
+        var targets = ((IrisRenderingPipelineAccessor) iris).getRenderTargets();
+        var sceneColor = targets.get(0);
+        var main = Minecraft.getInstance().gameRenderer.mainRenderTarget();
+        if (sceneColor == null || sceneColor.getWidth() != main.width || sceneColor.getHeight() != main.height) return;
+
+        var format = sceneColor.getInternalFormat();
+        if (format.getShaderDataType() != ShaderDataType.FLOAT
+                || (format.getPixelFormat() != PixelFormat.RGB && format.getPixelFormat() != PixelFormat.RGBA)) return;
+
+        // Iris has closed the opaque terrain pass. Its deferred passes will read colortex0
+        // and depthtex0 together, so both need the LODs before the depth snapshot.
+        var color = sceneColor.getTextureView(iris.getFlippedAfterPrepare().contains(0), false);
+        if (VoxyTerrainRendering.renderIrisOpaque(color, targets.getDepthTextureView(0), main.width, main.height)
+                && !this.voxy$loggedVulkanColorTarget) {
+            this.voxy$loggedVulkanColorTarget = true;
+            Logger.info("Voxy Vulkan LODs composited into Iris colortex0 before deferred rendering");
+        }
+    }
+    //? endif
 
     @Inject(method = "<init>", at = @At(value = "INVOKE", target = "Lnet/irisshaders/iris/pipeline/transform/ShaderPrinter;resetPrintState()V", shift = At.Shift.AFTER))
     private void voxy$injectPatchDataStore(ProgramSet programSet, CallbackInfo ci) {

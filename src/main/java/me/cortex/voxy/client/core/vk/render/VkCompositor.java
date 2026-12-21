@@ -209,7 +209,7 @@ public class VkCompositor {
     }
 
     /** COMPOSITE pass into MC's frame attachments. */
-    public void composite(VkViewportRT rt) {
+    public void composite(VkViewportRT rt, boolean applyEnvironmentalFog) {
         var viewport = rt.viewport;
         boolean fogCoversAllRendering = viewport.fogParameters != null
                 && viewport.fogParameters.environmentalEnd() < VoxyRenderSystem.getVanillaRenderDistance();
@@ -228,7 +228,7 @@ public class VkCompositor {
             //endParams (vec4: invEndFogDelta, startDelta, clampedEnd, 0) + fog
             // colour (vec4). Default all-zero unless environmental fog is active.
             float e0 = 0, e1 = 0, e2 = 0, f0 = 0, f1 = 0, f2 = 0, f3 = 0;
-            if (this.useEnvFog && viewport.fogParameters != null) {
+            if (applyEnvironmentalFog && this.useEnvFog && viewport.fogParameters != null) {
                 float start = viewport.fogParameters.environmentalStart();
                 float endF = viewport.fogParameters.environmentalEnd();
                 if (Math.abs(endF - start) > 1) {
